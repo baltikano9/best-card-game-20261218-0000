@@ -1,141 +1,256 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// rectangles and circles, canvas text for the HUD and the panels. Text that holds a number is
-// rebuilt only when the number changes, so a frame allocates nothing.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_COIN } from './world.js';
+/* Tidebound Duels: DOM rendering for the title, table and end screens, cards, HUD and floating text. */
+(function () {
+  'use strict';
+  var T = (window.Tide = window.Tide || {});
+  var D = T.deck;
+  var R = T.rules;
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
+  var SCREENS = { title: 'titleScreen', table: 'tableScreen', end: 'endScreen' };
+  var current = 'title';
 
-/** The panel's width; its height grows with its lines: room for the title, the lines and the prompt. */
-const PANEL = { width: 600, top: 134, line: 34, bottom: 70 };
-const LIFE_SIZE = 20;
-const LIFE_GAP = 8;
+  function $(id) {
+    return document.getElementById(id);
+  }
 
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
+  // ---- cards ---------------------------------------------------------------
+
+  function suitSvg(id) {
+    var s = D.SUITS[id];
+    var vein = s.vein ? '<path d="' + s.vein + '" stroke="#0b3a1a" stroke-width="1.6" stroke-linecap="round" fill="none"/>' : '';
+    return '<svg class="suit-svg" viewBox="0 0 24 24" role="img" aria-label="' + s.name + ' ' + s.shape + '">' +
+      '<path d="' + s.path + '" fill="' + s.color + '" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/>' + vein + '</svg>';
+  }
+
+  function pipsHtml(n) {
+    var h = '';
+    for (var i = 0; i < n; i++) h += '<i class="pip"></i>';
+    return '<div class="cost" aria-label="Cost ' + n + '">' + h + '</div>';
+  }
+
+  // opts: sm (board size), idx, key (hotkey badge), dim, sel, side (player|opp), order (stagger)
+  function cardHtml(c, opts) {
+    var ab = c.ability ? D.ABILITIES[c.ability] : null;
+    var cls = '';
+    if (opts.sm) cls += ' sm';
+    if (opts.dim) cls += ' dim';
+    if (opts.sel) cls += ' sel';
+    if (c.fresh === 'deal') cls += ' in-deal';
+    else if (c.fresh === 'play') cls += opts.side === 'opp' ? ' in-play-opp' : ' in-play';
+    var foot = opts.sm
+      ? '<div class="tag">' + (ab ? ab.short : '&nbsp;') + '</div>'
+      : '<div class="ability' + (ab ? '' : ' none') + '">' + (ab ? ab.text : 'Plain power.') + '</div>';
+    return '<div class="card suit-' + c.suit + cls + '" data-idx="' + opts.idx + '" style="--i:' + (opts.order || 0) + '">' +
+      '<div class="head">' + pipsHtml(c.cost) + '<div class="suit-ic">' + suitSvg(c.suit) + '</div></div>' +
+      '<div class="power">' + c.power + '</div>' +
+      '<div class="name">' + c.name + '</div>' + foot +
+      (opts.key ? '<div class="key">' + opts.key + '</div>' : '') + '</div>';
+  }
+
+  function chipsHtml(sc) {
+    var h = '';
+    if (sc.echo > 0) h += '<span class="chip echo">Echo +' + sc.echo + '</span>';
+    sc.parts.forEach(function (p) {
+      var icon = p.suit ? '<span class="chip-ic">' + suitSvg(p.suit) + '</span>' : '<span class="chip-ic rainbow"></span>';
+      h += '<span class="chip syn ' + p.kind + '">' + icon + p.label + ' +' + p.value + '</span>';
+    });
+    if (!h) h = '<span class="chip dimchip">' + (sc.base ? 'No bonus yet' : 'Empty row') + '</span>';
+    return h;
+  }
+
+  function boardHtml(side, who, label) {
+    var sc = R.score(side.board);
+    var h = '<div class="rowinfo ' + who + '"><div class="rowname">' + label + '</div>' +
+      '<div class="rowtotal">' + sc.total + '</div><div class="chips">' + chipsHtml(sc) + '</div></div><div class="slots">';
+    for (var i = 0; i < R.BOARD_MAX; i++) {
+      var c = side.board[i];
+      h += c ? cardHtml(c, { sm: true, idx: i, side: who }) : '<div class="slot"></div>';
     }
-    return text;
+    return h + '</div>';
+  }
+
+  // ---- HUD panels ----------------------------------------------------------
+
+  function lifeBar(side, who) {
+    var pct = Math.max(0, Math.min(100, (side.life / R.START_LIFE) * 100));
+    return '<div class="bar"><div class="fill ' + who + '" style="width:' + pct + '%"></div></div>';
+  }
+
+  function shieldHtml(side) {
+    return side.shield > 0 ? '<div class="shieldbadge on">Shield ' + side.shield + '</div>' : '<div class="shieldbadge">No shield</div>';
+  }
+
+  function oppPanelHtml(s) {
+    var o = s.opp;
+    return '<div class="pname opp">THE TIDEKEEPER</div><div class="life opp">' + o.life + '</div><div class="lifelabel">LIFE</div>' +
+      lifeBar(o, 'opp') + shieldHtml(o) + '<div class="small">Deck ' + o.deck.length + ' &middot; Energy ' + o.energy + '/' + o.energyMax + '</div>';
+  }
+
+  function youPanelHtml(s) {
+    var p = s.player;
+    var pips = '';
+    for (var i = 0; i < p.energyMax; i++) pips += '<i class="epip' + (i < p.energy ? ' full' : '') + '"></i>';
+    return '<div class="pname you">YOU</div><div class="life you">' + p.life + '</div><div class="lifelabel">LIFE</div>' +
+      lifeBar(p, 'you') + shieldHtml(p) +
+      '<div class="energy">ENERGY <b>' + p.energy + '</b>/' + p.energyMax + '</div><div class="epips">' + pips + '</div>';
+  }
+
+  function roundPanelHtml(s) {
+    var phase = s.phase === 'player' ? 'Your move' : s.phase === 'opp' ? 'Tidekeeper plays' : 'Duel over';
+    return '<div class="lbl">ROUND</div><div class="roundnum">' + s.round + '<span>/' + R.MAX_ROUND + '</span></div><div class="small">' + phase + '</div>';
+  }
+
+  // ---- screens -------------------------------------------------------------
+
+  function showScreen(name) {
+    Object.keys(SCREENS).forEach(function (k) {
+      $(SCREENS[k]).classList.toggle('on', k === name);
+    });
+    current = name;
+    document.body.setAttribute('data-screen', name);
+  }
+
+  function renderTitle() {
+    var legend = D.SUIT_ORDER.map(function (id) {
+      var s = D.SUITS[id];
+      var colour = { ember: 'Orange', wave: 'Blue', leaf: 'Green', stone: 'Violet' }[id];
+      return '<div class="lg suit-' + id + '"><span class="lgic">' + suitSvg(id) + '</span><b>' + s.name + '</b><i>' + colour + ' ' + s.shape + '</i></div>';
+    }).join('');
+    $('titleScreen').innerHTML =
+      '<div class="title-wrap">' +
+      '<div class="title-suits">' + D.SUIT_ORDER.map(suitSvg).join('') + '</div>' +
+      '<h1>TIDEBOUND DUELS</h1>' +
+      '<p class="lead">Play cards, match suits for bonuses, and out-score the Tidekeeper each round.</p>' +
+      '<p class="howto">Higher clash total deals the difference as damage. Reach 0 life and you lose the tide.</p>' +
+      '<div class="legend">' + legend + '</div>' +
+      '<div class="bonuses"><span>Pair +2</span><span>Three of a suit +5</span><span>Rainbow (3 suits) +3</span></div>' +
+      '<button id="startBtn" class="btn big" type="button">Start Duel <kbd>Enter</kbd></button>' +
+      '<div class="keys">Click a card, or press 1-5 then Enter &middot; Space ends your turn &middot; M mutes</div>' +
+      '</div>';
+  }
+
+  function renderTable(s, ui) {
+    $('oppPanel').innerHTML = oppPanelHtml(s);
+    $('youPanel').innerHTML = youPanelHtml(s);
+    $('roundPanel').innerHTML = roundPanelHtml(s);
+
+    var backs = '';
+    for (var i = 0; i < s.opp.hand.length; i++) backs += '<div class="cardback"></div>';
+    $('oppHand').innerHTML = '<span class="handlabel">Tidekeeper hand</span>' + backs;
+
+    $('oppBoard').innerHTML = boardHtml(s.opp, 'opp', 'TIDEKEEPER');
+    $('youBoard').innerHTML = boardHtml(s.player, 'you', 'YOU');
+
+    var hand = '';
+    s.player.hand.forEach(function (c, idx) {
+      hand += cardHtml(c, {
+        idx: idx,
+        key: idx + 1,
+        dim: !R.canPlay(s, s.player, idx),
+        sel: ui.selected === idx,
+        side: 'player',
+        order: idx
+      });
+    });
+    var handEl = $('hand');
+    handEl.innerHTML = hand;
+    handEl.classList.toggle('locked', !!ui.busy || s.phase !== 'player');
+
+    $('logLine').textContent = s.log || '';
+    $('synHint').textContent = s.phase === 'player' ? R.hint(s) : '';
+    $('endTurnBtn').disabled = !!ui.busy || s.phase !== 'player';
+
+    // Entry animations play once: forget the flags now that the elements exist.
+    [s.player, s.opp].forEach(function (side) {
+      side.hand.concat(side.board).forEach(function (c) { c.fresh = null; });
+    });
+  }
+
+  function renderEnd(s) {
+    var win = s.winner === 'player';
+    var blurb;
+    if (win) blurb = s.reason === 'ko' ? 'The Tidekeeper’s tide breaks. The shore is yours.' : 'Round 9 ends with you holding more life.';
+    else blurb = s.reason === 'ko' ? 'Your life washes away with the tide.' : 'Round 9 ends with the Tidekeeper ahead (ties go to the Tidekeeper).';
+    $('endScreen').innerHTML =
+      '<div class="end ' + (win ? 'win' : 'loss') + '">' +
+      '<div class="endicon">' + suitSvg(win ? 'leaf' : 'wave') + '</div>' +
+      '<h1>' + (win ? 'VICTORY' : 'DEFEAT') + '</h1><p class="lead">' + blurb + '</p>' +
+      '<div class="stats">' +
+      '<div class="stat"><b class="you">' + s.player.life + '</b><span>Your life</span></div>' +
+      '<div class="stat"><b class="opp">' + s.opp.life + '</b><span>Tidekeeper life</span></div>' +
+      '<div class="stat"><b>' + (s.roundsPlayed || s.round) + '</b><span>Rounds played</span></div>' +
+      '<div class="stat"><b>' + s.biggest + '</b><span>Biggest clash</span></div>' +
+      '</div>' +
+      '<button id="againBtn" class="btn big" type="button">Play Again <kbd>R</kbd></button>' +
+      '</div><div id="confettiLayer"></div>';
+    if (win) confetti();
+  }
+
+  // Confetti-like suit shapes. Placement is seeded so the staged win shot is reproducible.
+  function confetti() {
+    var rng = D.mulberry32(2026);
+    var h = '';
+    for (var i = 0; i < 60; i++) {
+      var id = D.SUIT_ORDER[i % 4];
+      var style = '--x:' + Math.round(rng() * 100) + '%;--y:' + Math.round(rng() * 90) + '%;--d:-' + (rng() * 5).toFixed(2) + 's;--t:' +
+        (3.5 + rng() * 3).toFixed(2) + 's;--r:' + Math.round(rng() * 360) + 'deg;--sz:' + (1.1 + rng() * 1.6).toFixed(2) + 'rem';
+      h += '<span class="confetti" style="' + style + '">' + suitSvg(id) + '</span>';
+    }
+    $('confettiLayer').innerHTML = h;
+  }
+
+  // ---- clash banner, floating numbers, shake -------------------------------
+
+  function renderClash(rec) {
+    var res;
+    if (rec.winner === 'tie') res = 'Dead heat. No damage.';
+    else {
+      var who = rec.target === 'opp' ? 'the Tidekeeper' : 'you';
+      res = rec.diff + ' damage to ' + who + (rec.blocked ? ' (shield blocked ' + rec.blocked + ')' : '');
+    }
+    $('clash').innerHTML =
+      '<div class="clashbox"><div class="ct you' + (rec.winner === 'player' ? ' w' : '') + '"><small>YOU</small>' + rec.pTotal + '</div>' +
+      '<div class="vs">VS</div>' +
+      '<div class="ct opp' + (rec.winner === 'opp' ? ' w' : '') + '"><small>TIDEKEEPER</small>' + rec.oTotal + '</div></div>' +
+      '<div class="cres">' + res + '</div>';
+  }
+
+  function clearClash() {
+    $('clash').innerHTML = '';
+  }
+
+  function floatOn(elId, text, cls) {
+    var el = $(elId);
+    if (!el) return;
+    var r = el.getBoundingClientRect();
+    var f = document.createElement('div');
+    f.className = 'float ' + cls;
+    f.textContent = text;
+    f.style.left = r.left + r.width / 2 + 'px';
+    f.style.top = r.top + r.height / 2 + 'px';
+    $('fx').appendChild(f);
+    setTimeout(function () { if (f.parentNode) f.parentNode.removeChild(f); }, 1900);
+  }
+
+  function shake() {
+    var els = [$('oppBoard'), $('youBoard')];
+    els.forEach(function (el) { el.classList.add('shake'); });
+    setTimeout(function () { els.forEach(function (el) { el.classList.remove('shake'); }); }, 650);
+  }
+
+  function setMute(muted) {
+    $('muteBtn').innerHTML = (muted ? 'Muted' : 'Sound on') + ' <kbd>M</kbd>';
+  }
+
+  T.render = {
+    showScreen: showScreen,
+    current: function () { return current; },
+    renderTitle: renderTitle,
+    renderTable: renderTable,
+    renderEnd: renderEnd,
+    renderClash: renderClash,
+    clearClash: clearClash,
+    floatOn: floatOn,
+    shake: shake,
+    setMute: setMute
   };
-}
-
-export function createRenderer(canvas) {
-  const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('Score ');
-  const levelLabel = cachedLabel('Level ');
-  const finalLabel = cachedLabel('Score ');
-  const bestLabel = cachedLabel('Best ');
-
-  function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
-  }
-
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
-  }
-
-  function drawField(state) {
-    context.fillStyle = PALETTE.sky;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-
-    const items = state.items;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_COIN) {
-        context.fillStyle = PALETTE.coin;
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, item.width / 2, 0, Math.PI * 2);
-        context.fill();
-      } else {
-        context.fillStyle = PALETTE.block;
-        context.fillRect(item.x, item.y, item.width, item.height);
-      }
-    }
-
-    const player = state.player;
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    if (player.invulnerable === 0 || Math.floor(player.invulnerable * 10) % 2 === 1) {
-      context.fillStyle = PALETTE.player;
-      context.fillRect(player.x, player.y, player.width, player.height);
-    }
-  }
-
-  function drawHud(state) {
-    context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 20, 28, PALETTE.text, 'left');
-    text(levelLabel(state.level), FIELD.width / 2, 20, 28, PALETTE.text, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('Lives', firstLife - 12, 20, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.player : PALETTE.ground;
-      context.fillRect(firstLife + life * (LIFE_SIZE + LIFE_GAP), 24, LIFE_SIZE, LIFE_SIZE);
-    }
-  }
-
-  function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
-    }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.coin, 'center');
-  }
-
-  const TITLE_LINES = ['Dodge the red blocks. Catch the gold coins.', 'Move with ← → or A D.  Pause with P.', ''];
-  const PAUSED_LINES = ['The blocks will wait for you.'];
-  const OVER_LINES = ['', ''];
-
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
-    if (screen === SCREEN_TITLE) {
-      TITLE_LINES[2] = bestLabel(best);
-      drawPanel('Block Dodger', TITLE_LINES, 'Press Space or click to start');
-      return;
-    }
-    drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
-    }
-  }
-
-  resize();
-  window.addEventListener('resize', resize);
-  return { draw };
-}
+})();
